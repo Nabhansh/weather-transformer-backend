@@ -9,31 +9,19 @@ import boto3
 import numpy as np
 import torch
 import xarray as xr
-
 from botocore import UNSIGNED
 from botocore.config import Config
 from ecmwf.opendata import Client
 from pyproj import Proj, Transformer
-
 
 LAT_NORTH = 40.0
 LAT_SOUTH = 30.0
 LON_WEST = -100.0
 LON_EAST = -90.0
 
-TARGET_LAT = np.linspace(
-    LAT_NORTH,
-    LAT_SOUTH,
-    41,
-    dtype=np.float32,
-)
+TARGET_LAT = np.linspace(LAT_NORTH, LAT_SOUTH, 41, dtype=np.float32)
 
-TARGET_LON = np.linspace(
-    LON_WEST,
-    LON_EAST,
-    41,
-    dtype=np.float32,
-)
+TARGET_LON = np.linspace(LON_WEST, LON_EAST, 41, dtype=np.float32)
 
 CHANNELS = [
     "temperature",
@@ -50,14 +38,8 @@ GOES_PRODUCT = "ABI-L2-MCMIPC"
 
 def latest_completed_anchor():
     now = datetime.now(timezone.utc)
-
-    safe_now = now - timedelta(
-        minutes=30
-    )
-
-    hour = (
-        safe_now.hour // 3
-    ) * 3
+    safe_now = now - timedelta(minutes=30)
+    hour = safe_now.hour // 3 * 3
 
     return safe_now.replace(
         hour=hour,
@@ -73,19 +55,11 @@ def build_model_window():
     s3 = boto3.client(
         "s3",
         region_name="us-east-1",
-        config=Config(
-            signature_version=UNSIGNED
-        ),
+        config=Config(signature_version=UNSIGNED),
     )
 
     for candidate_offset in range(0, 12):
-
-        end_time = (
-            anchor
-            - timedelta(
-                hours=3 * candidate_offset
-            )
-        )
+        end_time = anchor - timedelta(hours=3 * candidate_offset)
 
         valid_times = [
             end_time - timedelta(hours=12),
@@ -94,29 +68,19 @@ def build_model_window():
         ]
 
         matches = []
-
         good = True
 
         for target in valid_times:
-
-            match = find_goes_file(
-                s3,
-                target,
-            )
+            match = find_goes_file(s3, target)
 
             if match is None:
                 good = False
                 break
 
-            matches.append(
-                match
-            )
+            matches.append(match)
 
         if good:
-            return (
-                valid_times,
-                matches,
-            )
+            return valid_times, matches
 
     raise RuntimeError(
         "Could not find three synchronized "
@@ -139,9 +103,7 @@ def parse_goes_start_time(key):
     return datetime.strptime(
         stamp[:13],
         "%Y%j%H%M%S",
-    ).replace(
-        tzinfo=timezone.utc
-    )
+    ).replace(tzinfo=timezone.utc)
 
 
 def find_goes_file(
@@ -149,17 +111,10 @@ def find_goes_file(
     target,
     max_difference_minutes=15,
 ):
-
     candidates = []
 
     for hour_offset in [-1, 0, 1]:
-
-        probe = (
-            target
-            + timedelta(
-                hours=hour_offset
-            )
-        )
+        probe = target + timedelta(hours=hour_offset)
 
         prefix = (
             f"{GOES_PRODUCT}/"
@@ -168,43 +123,28 @@ def find_goes_file(
             f"{probe.hour:02d}/"
         )
 
-        paginator = s3.get_paginator(
-            "list_objects_v2"
-        )
+        paginator = s3.get_paginator("list_objects_v2")
 
         try:
-
             for page in paginator.paginate(
                 Bucket=GOES_BUCKET,
                 Prefix=prefix,
             ):
-
                 for item in page.get(
                     "Contents",
                     [],
                 ):
-
                     key = item["Key"]
 
-                    if not key.endswith(
-                        ".nc"
-                    ):
+                    if not key.endswith(".nc"):
                         continue
 
-                    start = (
-                        parse_goes_start_time(
-                            key
-                        )
-                    )
+                    start = parse_goes_start_time(key)
 
                     if start is None:
                         continue
 
-                    difference = abs(
-                        (
-                            start - target
-                        ).total_seconds()
-                    )
+                    difference = abs((start - target).total_seconds())
 
                     candidates.append(
                         (
@@ -220,16 +160,11 @@ def find_goes_file(
     if not candidates:
         return None
 
-    candidates.sort(
-        key=lambda item: item[0]
-    )
+    candidates.sort(key=lambda item: item[0])
 
     difference, actual, key = candidates[0]
 
-    if (
-        difference / 60.0
-        > max_difference_minutes
-    ):
+    if difference / 60.0 > max_difference_minutes:
         return None
 
     return {
@@ -241,10 +176,7 @@ def find_goes_file(
 
 def choose_ecmwf_run(valid_times):
     first = valid_times[0]
-
-    run_hour = (
-        first.hour // 6
-    ) * 6
+    run_hour = first.hour // 6 * 6
 
     return first.replace(
         hour=run_hour,
@@ -258,120 +190,150 @@ def download_ecmwf(
     valid_times,
     output_dir,
 ):
+    """
+    Download the ECMWF IFS pressure-level fields
+    required by the model.
 
-    run_time = choose_ecmwf_run(
-        valid_times
-    )
+    The ECMWF open-data service is replicated across
+    AWS, Google Cloud, and Azure. We use short retry
+    windows and fail over between providers instead
+    of allowing one throttled provider to block
+    service startup.
+    """
 
-    steps = [
-        int(
-            (
-                valid - run_time
-            ).total_seconds()
-            // 3600
-        )
-        for valid in valid_times
-    ]
+    run_time = choose_ecmwf_run(valid_times)
+
+    steps = [int((valid - run_time).total_seconds() // 3600) for valid in valid_times]
 
     output_dir.mkdir(
         parents=True,
         exist_ok=True,
     )
 
-    target = (
-        output_dir
-        / (
-            "ecmwf_"
-            f"{run_time.strftime('%Y%m%d_%H')}Z_"
-            + "_".join(
-                str(step)
-                for step in steps
+    target = output_dir / (
+        f"ecmwf_{run_time.strftime('%Y%m%d_%H')}Z_"
+        + "_".join(str(step) for step in steps)
+        + ".grib2"
+    )
+
+    if target.exists():
+        try:
+            if target.stat().st_size > 0:
+                print(
+                    f"ECMWF: using cached file {target}",
+                    flush=True,
+                )
+
+                return target, run_time
+
+            target.unlink()
+
+        except OSError:
+            pass
+
+    sources = (
+        "google",
+        "azure",
+        "aws",
+    )
+
+    errors = []
+
+    for source in sources:
+        print(
+            f"ECMWF: trying source={source} run={run_time.isoformat()} steps={steps}",
+            flush=True,
+        )
+
+        if target.exists():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+
+        try:
+            client = Client(
+                source=source,
+                model="ifs",
+                resol="0p25",
+                maximum_retries=2,
+                retry_after=5,
+                use_server_retry_after=False,
             )
-            + ".grib2"
-        )
-    )
 
-    client = Client(
-        source="aws",
-        model="ifs",
-        resol="0p25",
-    )
+            client.retrieve(
+                date=run_time.strftime("%Y-%m-%d"),
+                time=run_time.hour,
+                type="fc",
+                stream="oper",
+                step=steps,
+                levtype="pl",
+                levelist=500,
+                param=[
+                    "z",
+                    "t",
+                    "u",
+                    "v",
+                    "q",
+                ],
+                target=str(target),
+            )
 
-    if not target.exists():
+            if not target.exists() or target.stat().st_size <= 0:
+                raise RuntimeError(
+                    "ECMWF retrieval returned without creating a valid GRIB2 file."
+                )
 
-        client.retrieve(
-            date=run_time.strftime(
-                "%Y-%m-%d"
-            ),
-            time=run_time.hour,
-            type="fc",
-            stream="oper",
-            step=steps,
-            levtype="pl",
-            levelist=500,
-            param=[
-                "z",
-                "t",
-                "u",
-                "v",
-                "q",
-            ],
-            target=str(target),
-        )
+            print(
+                f"ECMWF: source={source} succeeded "
+                f"file={target} "
+                f"size={target.stat().st_size} bytes",
+                flush=True,
+            )
 
-    return target, run_time
+            return target, run_time
+
+        except Exception as exc:
+            message = f"{source}: {type(exc).__name__}: {exc}"
+
+            print(
+                f"ECMWF: {message}",
+                flush=True,
+            )
+
+            errors.append(message)
+
+            if target.exists():
+                try:
+                    target.unlink()
+                except OSError:
+                    pass
+
+    raise RuntimeError("All ECMWF data sources failed. " + " | ".join(errors))
 
 
-def crop_ecmwf(
-    grib_file,
-):
-
+def crop_ecmwf(grib_file):
     ds = xr.open_dataset(
         grib_file,
         engine="cfgrib",
     )
 
-    lat = ds[
-        "latitude"
-    ].values
+    lat = ds["latitude"].values
+    lon = ds["longitude"].values
 
-    lon = ds[
-        "longitude"
-    ].values
+    lon_signed = ((lon + 180.0) % 360.0) - 180.0
 
-    lon_signed = (
-        (lon + 180.0) % 360.0
-    ) - 180.0
+    lon_order = np.argsort(lon_signed)
 
-    lon_order = np.argsort(
-        lon_signed
+    lon_sorted = lon_signed[lon_order]
+
+    lat_indices = np.array([np.argmin(np.abs(lat - value)) for value in TARGET_LAT])
+
+    lon_indices_sorted = np.array(
+        [np.argmin(np.abs(lon_sorted - value)) for value in TARGET_LON]
     )
 
-    lon_sorted = lon_signed[
-        lon_order
-    ]
-
-    lat_indices = np.array([
-        np.argmin(
-            np.abs(
-                lat - value
-            )
-        )
-        for value in TARGET_LAT
-    ])
-
-    lon_indices_sorted = np.array([
-        np.argmin(
-            np.abs(
-                lon_sorted - value
-            )
-        )
-        for value in TARGET_LON
-    ])
-
-    lon_indices = lon_order[
-        lon_indices_sorted
-    ]
+    lon_indices = lon_order[lon_indices_sorted]
 
     mapping = {
         "temperature": "t",
@@ -384,10 +346,7 @@ def crop_ecmwf(
     fields = {}
 
     for name, source in mapping.items():
-
-        values = ds[
-            source
-        ].values
+        values = ds[source].values
 
         values = values[
             :,
@@ -411,10 +370,7 @@ def crop_ecmwf(
             41,
             41,
         ):
-            raise RuntimeError(
-                f"ECMWF {name} has "
-                f"shape {values.shape}"
-            )
+            raise RuntimeError(f"ECMWF {name} has shape {values.shape}")
 
         fields[name] = values
 
@@ -424,22 +380,16 @@ def crop_ecmwf(
             unit="s",
         )
         + "Z"
-        for value in ds[
-            "valid_time"
-        ].values
+        for value in ds["valid_time"].values
     ]
 
-    return (
-        fields,
-        actual_valid_times,
-    )
+    return fields, actual_valid_times
 
 
 def download_goes_frames(
     matches,
     output_dir,
 ):
-
     output_dir.mkdir(
         parents=True,
         exist_ok=True,
@@ -448,24 +398,15 @@ def download_goes_frames(
     s3 = boto3.client(
         "s3",
         region_name="us-east-1",
-        config=Config(
-            signature_version=UNSIGNED
-        ),
+        config=Config(signature_version=UNSIGNED),
     )
 
     files = []
 
     for match in matches:
-
-        local_file = (
-            output_dir
-            / Path(
-                match["key"]
-            ).name
-        )
+        local_file = output_dir / Path(match["key"]).name
 
         if not local_file.exists():
-
             s3.download_file(
                 GOES_BUCKET,
                 match["key"],
@@ -482,58 +423,26 @@ def download_goes_frames(
     return files
 
 
-def regrid_goes_c13(
-    goes_files,
-):
-
-    geographic = Proj(
-        "+proj=longlat "
-        "+a=6378137 "
-        "+rf=298.257223563 "
-        "+no_defs"
-    )
+def regrid_goes_c13(goes_files):
+    geographic = Proj("+proj=longlat +a=6378137 +rf=298.257223563 +no_defs")
 
     frames = []
-
     metadata = []
 
     for local_file, match in goes_files:
+        ds = xr.open_dataset(local_file)
 
-        ds = xr.open_dataset(
-            local_file
-        )
+        c13 = ds["CMI_C13"]
 
-        c13 = ds[
-            "CMI_C13"
-        ]
+        projection = ds["goes_imager_projection"]
 
-        projection = ds[
-            "goes_imager_projection"
-        ]
+        height = float(projection.attrs["perspective_point_height"])
 
-        height = float(
-            projection.attrs[
-                "perspective_point_height"
-            ]
-        )
+        semi_major = float(projection.attrs["semi_major_axis"])
 
-        semi_major = float(
-            projection.attrs[
-                "semi_major_axis"
-            ]
-        )
+        semi_minor = float(projection.attrs["semi_minor_axis"])
 
-        semi_minor = float(
-            projection.attrs[
-                "semi_minor_axis"
-            ]
-        )
-
-        longitude_origin = float(
-            projection.attrs[
-                "longitude_of_projection_origin"
-            ]
-        )
+        longitude_origin = float(projection.attrs["longitude_of_projection_origin"])
 
         sweep = projection.attrs.get(
             "sweep_angle_axis",
@@ -573,7 +482,6 @@ def regrid_goes_c13(
         c13 = c13.sortby("y")
 
         if "t" in c13.dims:
-
             c13 = c13.squeeze(
                 "t",
                 drop=True,
@@ -586,7 +494,6 @@ def regrid_goes_c13(
         )
 
         for row in range(41):
-
             sampled = c13.interp(
                 x=xr.DataArray(
                     x_rad[row],
@@ -604,25 +511,14 @@ def regrid_goes_c13(
                 dtype=np.float32,
             )
 
-        finite_fraction = (
-            np.isfinite(
-                values
-            ).mean()
-        )
+        finite_fraction = np.isfinite(values).mean()
 
         if finite_fraction < 0.95:
+            raise RuntimeError("GOES C13 contains too many missing values.")
 
-            raise RuntimeError(
-                "GOES C13 contains too many "
-                "missing values."
-            )
-
-        missing = ~np.isfinite(
-            values
-        )
+        missing = ~np.isfinite(values)
 
         if missing.any():
-
             nearest = c13.interp(
                 x=xr.DataArray(
                     x_rad[missing],
@@ -635,58 +531,35 @@ def regrid_goes_c13(
                 method="nearest",
             )
 
-            values[
-                missing
-            ] = np.asarray(
+            values[missing] = np.asarray(
                 nearest.values,
                 dtype=np.float32,
             )
 
-        if not np.isfinite(
-            values
-        ).all():
+        if not np.isfinite(values).all():
+            raise RuntimeError("GOES C13 contains NaN/Inf.")
 
-            raise RuntimeError(
-                "GOES C13 contains NaN/Inf."
-            )
-
-        frames.append(
-            values
-        )
+        frames.append(values)
 
         metadata.append(
             {
-                "target_time":
-                    match[
-                        "target"
-                    ].isoformat(),
-
-                "actual_time":
-                    match[
-                        "actual"
-                    ].isoformat(),
-
-                "s3_key":
-                    match["key"],
+                "target_time": match["target"].isoformat(),
+                "actual_time": match["actual"].isoformat(),
+                "s3_key": match["key"],
             }
         )
 
     result = np.stack(
         frames,
         axis=0,
-    ).astype(
-        np.float32
-    )
+    ).astype(np.float32)
 
     if result.shape != (
         3,
         41,
         41,
     ):
-        raise RuntimeError(
-            f"GOES result has "
-            f"shape {result.shape}"
-        )
+        raise RuntimeError(f"GOES result has shape {result.shape}")
 
     return result, metadata
 
@@ -694,32 +567,17 @@ def regrid_goes_c13(
 def load_normalization(
     stats_file,
 ):
+    stats = np.load(stats_file)
 
-    stats = np.load(
-        stats_file
-    )
+    mean = stats["mean"].astype(np.float32)
 
-    mean = stats[
-        "mean"
-    ].astype(
-        np.float32
-    )
-
-    std = stats[
-        "std"
-    ].astype(
-        np.float32
-    )
+    std = stats["std"].astype(np.float32)
 
     if mean.shape != (6,):
-        raise RuntimeError(
-            "Invalid normalization mean."
-        )
+        raise RuntimeError("Invalid normalization mean.")
 
     if std.shape != (6,):
-        raise RuntimeError(
-            "Invalid normalization std."
-        )
+        raise RuntimeError("Invalid normalization std.")
 
     return mean, std
 
@@ -728,17 +586,14 @@ def load_model(
     model_dir,
     device,
 ):
-
     import sys
 
     sys.path.insert(
         0,
-        str(model_dir)
+        str(model_dir),
     )
 
-    from weather_transformer import (
-        WeatherTransformer
-    )
+    from weather_transformer import WeatherTransformer
 
     model = WeatherTransformer(
         in_channels=6,
@@ -756,17 +611,12 @@ def load_model(
     ).to(device)
 
     checkpoint = torch.load(
-        model_dir
-        / "weather_transformer_physics_best.pt",
+        model_dir / "weather_transformer_physics_best.pt",
         map_location=device,
         weights_only=False,
     )
 
-    model.load_state_dict(
-        checkpoint[
-            "model_state_dict"
-        ]
-    )
+    model.load_state_dict(checkpoint["model_state_dict"])
 
     model.eval()
 
@@ -776,30 +626,14 @@ def load_model(
 def run_live_forecast(
     root_dir,
 ):
+    root_dir = Path(root_dir)
 
-    root_dir = Path(
-        root_dir
-    )
+    cache_dir = root_dir / "cache"
+    model_dir = root_dir / "model"
+    data_dir = root_dir / "data"
 
-    cache_dir = (
-        root_dir / "cache"
-    )
-
-    model_dir = (
-        root_dir / "model"
-    )
-
-    data_dir = (
-        root_dir / "data"
-    )
-
-    ecmwf_dir = (
-        cache_dir / "ecmwf"
-    )
-
-    goes_dir = (
-        cache_dir / "goes"
-    )
+    ecmwf_dir = cache_dir / "ecmwf"
+    goes_dir = cache_dir / "goes"
 
     cache_dir.mkdir(
         parents=True,
@@ -816,59 +650,33 @@ def run_live_forecast(
         exist_ok=True,
     )
 
-    valid_times, goes_matches = (
-        build_model_window()
+    valid_times, goes_matches = build_model_window()
+
+    grib_file, ecmwf_run = download_ecmwf(
+        valid_times,
+        ecmwf_dir,
     )
 
-    grib_file, ecmwf_run = (
-        download_ecmwf(
-            valid_times,
-            ecmwf_dir,
-        )
+    ecmwf_fields, actual_valid_times = crop_ecmwf(grib_file)
+
+    goes_files = download_goes_frames(
+        goes_matches,
+        goes_dir,
     )
 
-    ecmwf_fields, actual_valid_times = (
-        crop_ecmwf(
-            grib_file
-        )
-    )
-
-    goes_files = (
-        download_goes_frames(
-            goes_matches,
-            goes_dir,
-        )
-    )
-
-    c13, goes_metadata = (
-        regrid_goes_c13(
-            goes_files
-        )
-    )
+    c13, goes_metadata = regrid_goes_c13(goes_files)
 
     raw = np.stack(
         [
-            ecmwf_fields[
-                "temperature"
-            ],
-            ecmwf_fields[
-                "u_wind"
-            ],
-            ecmwf_fields[
-                "v_wind"
-            ],
-            ecmwf_fields[
-                "specific_humidity"
-            ],
-            ecmwf_fields[
-                "geopotential"
-            ],
+            ecmwf_fields["temperature"],
+            ecmwf_fields["u_wind"],
+            ecmwf_fields["v_wind"],
+            ecmwf_fields["specific_humidity"],
+            ecmwf_fields["geopotential"],
             c13,
         ],
         axis=1,
-    ).astype(
-        np.float32
-    )
+    ).astype(np.float32)
 
     if raw.shape != (
         3,
@@ -876,15 +684,9 @@ def run_live_forecast(
         41,
         41,
     ):
-        raise RuntimeError(
-            f"Invalid live input "
-            f"shape: {raw.shape}"
-        )
+        raise RuntimeError(f"Invalid live input shape: {raw.shape}")
 
-    mean, std = load_normalization(
-        data_dir
-        / "normalization_stats.npz"
-    )
+    mean, std = load_normalization(data_dir / "normalization_stats.npz")
 
     normalized = (
         raw
@@ -901,54 +703,29 @@ def run_live_forecast(
         1,
     )
 
-    if not np.isfinite(
-        normalized
-    ).all():
+    if not np.isfinite(normalized).all():
+        raise RuntimeError("Normalized input contains non-finite values.")
 
-        raise RuntimeError(
-            "Normalized input contains "
-            "non-finite values."
-        )
-
-    device = torch.device(
-        "cuda"
-        if torch.cuda.is_available()
-        else "cpu"
-    )
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model = load_model(
         model_dir,
         device,
     )
 
-    x = torch.from_numpy(
-        normalized
-    ).unsqueeze(
-        0
-    ).to(device)
+    x = torch.from_numpy(normalized).unsqueeze(0).to(device)
 
     with torch.no_grad():
+        prediction = model(x).squeeze(0).cpu().numpy().astype(np.float32)
 
-        prediction = (
-            model(x)
-            .squeeze(0)
-            .cpu()
-            .numpy()
-            .astype(np.float32)
-        )
-
-    prediction = (
-        prediction
-        * std.reshape(
-            6,
-            1,
-            1,
-        )
-        + mean.reshape(
-            6,
-            1,
-            1,
-        )
+    prediction = prediction * std.reshape(
+        6,
+        1,
+        1,
+    ) + mean.reshape(
+        6,
+        1,
+        1,
     )
 
     if prediction.shape != (
@@ -956,76 +733,38 @@ def run_live_forecast(
         41,
         41,
     ):
-        raise RuntimeError(
-            f"Invalid prediction shape "
-            f"{prediction.shape}"
-        )
+        raise RuntimeError(f"Invalid prediction shape {prediction.shape}")
 
-    if not np.isfinite(
-        prediction
-    ).all():
+    if not np.isfinite(prediction).all():
+        raise RuntimeError("Prediction contains NaN/Inf.")
 
-        raise RuntimeError(
-            "Prediction contains "
-            "NaN/Inf."
-        )
-
-    last_input = (
-        datetime.fromisoformat(
-            actual_valid_times[-1].replace(
-                "Z",
-                "+00:00",
-            )
+    last_input = datetime.fromisoformat(
+        actual_valid_times[-1].replace(
+            "Z",
+            "+00:00",
         )
     )
 
-    forecast_time = (
-        last_input
-        + timedelta(hours=6)
-    )
+    forecast_time = last_input + timedelta(hours=6)
 
     return {
-        "generated_at": datetime.now(
-            timezone.utc
-        ).isoformat(),
-
+        "generated_at": datetime.now(timezone.utc).isoformat(),
         "ecmwf_run": ecmwf_run.isoformat(),
-
-        "input_valid_times":
-            actual_valid_times,
-
-        "forecast_time":
-            forecast_time.isoformat(),
-
+        "input_valid_times": actual_valid_times,
+        "forecast_time": forecast_time.isoformat(),
         "domain": {
-            "latitude_north":
-                LAT_NORTH,
-
-            "latitude_south":
-                LAT_SOUTH,
-
-            "longitude_west":
-                LON_WEST,
-
-            "longitude_east":
-                LON_EAST,
+            "latitude_north": LAT_NORTH,
+            "latitude_south": LAT_SOUTH,
+            "longitude_west": LON_WEST,
+            "longitude_east": LON_EAST,
         },
-
         "grid": {
-            "latitude":
-                TARGET_LAT.tolist(),
-
-            "longitude":
-                TARGET_LON.tolist(),
+            "latitude": TARGET_LAT.tolist(),
+            "longitude": TARGET_LON.tolist(),
         },
-
         "channels": CHANNELS,
-
-        "goes_metadata":
-            goes_metadata,
-
-        "prediction":
-            prediction.tolist(),
+        "goes_metadata": goes_metadata,
+        "prediction": prediction.tolist(),
     }
 
 
