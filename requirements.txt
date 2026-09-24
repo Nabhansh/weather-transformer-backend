@@ -9,3 +9,4 @@ eccodes
 ecmwf-opendata
 boto3
 pyproj
+scipy
