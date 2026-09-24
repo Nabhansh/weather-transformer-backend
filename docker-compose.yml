@@ -1,0 +1,18 @@
+services:
+
+  weather-api:
+
+    build: .
+
+    ports:
+      - "8000:8000"
+
+    environment:
+      SERVICE_ROOT: /app
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      REFRESH_TOKEN: ${REFRESH_TOKEN:-}
+
+    volumes:
+      - ./cache:/app/cache
+
+    restart: unless-stopped
