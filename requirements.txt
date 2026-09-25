@@ -1,7 +1,7 @@
 fastapi
 uvicorn[standard]
 numpy
-torch
+torch==2.6.0+cpu
 xarray
 netCDF4
 cfgrib

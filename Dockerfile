@@ -9,7 +9,7 @@ WORKDIR /app
 
 COPY requirements.txt .
 
-RUN echo FORCE_SCIPY_REBUILD_2026-09-25 && pip install --no-cache-dir -r requirements.txt && python -c 'import scipy; print("SciPy installed:", scipy.__version__)'
+RUN echo FORCE_CPU_TORCH_REBUILD_2026-09-25 && pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.6.0+cpu && pip install --no-cache-dir -r requirements.txt && python -c 'import torch, scipy; print("Torch:", torch.__version__); print("CUDA:", torch.cuda.is_available()); print("SciPy:", scipy.__version__)'
 
 COPY . .
 
