@@ -1,6 +1,17 @@
 __pycache__/
 *.py[cod]
+
 cache/
+data/live/
+
+*.nc
+*.grib
+*.grib2
+*.zip
+
+release/
+meteonet_REBUILT_FINAL_RELEASE/
+
 .env
 .venv/
 venv/

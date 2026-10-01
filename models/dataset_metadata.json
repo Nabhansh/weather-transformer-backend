@@ -1,0 +1,45 @@
+{
+  "samples": 682,
+  "train": 477,
+  "val": 102,
+  "test": 103,
+  "satellite_shape": [
+    477,
+    3,
+    4,
+    41,
+    41
+  ],
+  "arome_shape": [
+    477,
+    3,
+    4,
+    41,
+    41
+  ],
+  "target_shape": [
+    477,
+    41,
+    41
+  ],
+  "satellite_channels": [
+    "IR039",
+    "IR108",
+    "WV062",
+    "VIS06"
+  ],
+  "arome_channels": [
+    "ws",
+    "p3031",
+    "u10",
+    "v10"
+  ],
+  "target": "IR108",
+  "grid": [
+    41,
+    41
+  ],
+  "input_hours": 3,
+  "forecast_hours": 1,
+  "seed": 42
+}

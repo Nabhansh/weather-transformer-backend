@@ -1,12 +1,4 @@
 fastapi
 uvicorn[standard]
 numpy
-torch==2.6.0+cpu
-xarray
-netCDF4
-cfgrib
-eccodes
-ecmwf-opendata
-boto3
-pyproj
-scipy
+torch==2.11.0
